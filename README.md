@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/weightdock-banner.png" alt="Weightdock — Model weights, under inspection" width="760" />
+  <img src="assets/weightdock-header.png" alt="Weightdock — Model weights, under inspection" width="760" />
 </p>
 
 <p align="center">
