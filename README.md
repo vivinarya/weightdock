@@ -78,23 +78,7 @@ cargo build --release -p model-audit-cli
   --stage3 --stage4
 ```
 
-### 3. Local Web Dashboard (FastAPI + React)
-
-```powershell
-# Install Python package with UI dependencies
-uv pip install -e ".[dev,full,ui]"
-
-# Build the React frontend
-cd ui
-npm install
-npm run build
-cd ..
-
-# Start loopback-only dashboard at http://127.0.0.1:8765
-weightdock serve
-```
-
-### 4. Python CLI
+### 3. Python CLI
 
 ```powershell
 # Stage 1 + 2 + 3 + 4 with JSON and SARIF outputs
@@ -122,7 +106,6 @@ weightdock/
 ├── assets/                    # Weightdock SVG/PNG brand marks
 ├── src/model_audit/           # Python engine, Stage 3/4 runner, FastAPI server, CLI
 ├── tests/                     # Python unit & API test suite (21 tests)
-├── ui/                        # React + Vite + Tailwind web dashboard
 ├── rust/
 │   ├── crates/model-audit-core/   # Native Rust Stage 1/2, policy, SARIF, Ed25519, bridge
 │   ├── crates/model-audit-cli/    # Interactive & scriptable Rust CLI
