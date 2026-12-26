@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 220" width="880" height="220" role="img" aria-label="Weightdock — Model weights, under inspection">
+  <rect width="880" height="220" rx="16" fill="#14141E"/>
+  <!-- Docking mark -->
+  <g transform="translate(80, 42) scale(1.06)">
+    <path d="M26 36 L40 36 L40 82 L84 82 L84 28 L98 28 L98 86 L82 102 L26 102 Z" fill="#F4F5F7"/>
+    <path d="M48 22 L76 22 L76 68 L68 76 L48 76 Z" fill="#A5A6FF"/>
+  </g>
+  <!-- Wordmark -->
+  <text x="235" y="132" fill="#F4F5F7" font-family="'IBM Plex Sans', 'Segoe UI', system-ui, -apple-system, sans-serif" font-size="88" font-weight="600" letter-spacing="-2.5">Weightdock</text>
+  <!-- Subtle bottom rule & caption -->
+  <line x1="80" y1="184" x2="800" y2="184" stroke="rgba(244,245,247,0.12)" stroke-width="1"/>
+  <text x="80" y="204" fill="#9CA3AF" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="11" letter-spacing="1.8">MODEL WEIGHTS, UNDER INSPECTION</text>
+  <text x="800" y="204" text-anchor="end" fill="#9CA3AF" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="11" letter-spacing="1.8">OPEN-WEIGHT MODEL SECURITY</text>
+</svg>

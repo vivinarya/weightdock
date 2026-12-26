@@ -1,0 +1,48 @@
+name: Release Weightdock Binaries
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build Weightdock desktop frontend
+        working-directory: rust/apps/desktop
+        run: |
+          npm install
+          npm run build
+
+      - name: Build standalone weightdock-desktop.exe
+        run: cargo build --release --manifest-path rust/apps/desktop/src-tauri/Cargo.toml
+
+      - name: Build weightdock-cli.exe
+        working-directory: rust
+        run: |
+          cargo build --release -p model-audit-cli
+          Copy-Item target/release/model-audit-cli.exe target/release/weightdock-cli.exe -Force
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            rust/apps/desktop/src-tauri/target/release/weightdock-desktop.exe
+            rust/target/release/weightdock-cli.exe
+          generate_release_notes: true

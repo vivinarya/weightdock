@@ -1,0 +1,41 @@
+name: Open-Weight Model Security Gate
+
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_repo:
+        description: "Candidate Hugging Face repo ID"
+        required: true
+      base_repo:
+        description: "Pinned upstream base repo ID"
+        required: true
+
+jobs:
+  audit-model:
+    runs-on: ubuntu-latest
+    permissions:
+      security-events: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Phase 1 - Fetch untrusted weights
+        run: |
+          pip install --no-cache-dir huggingface_hub
+          mkdir -p /tmp/models/candidate /tmp/models/base
+          hf download "${{ inputs.candidate_repo }}" --local-dir /tmp/models/candidate
+          hf download "${{ inputs.base_repo }}" --local-dir /tmp/models/base
+
+      - name: Build air-gapped audit image
+        run: docker build -f deploy/Dockerfile.audit -t model-audit:local .
+
+      - name: Phase 2 - Run network-isolated audit
+        run: |
+          mkdir -p /tmp/audit-out
+          docker run --rm --network=none             -v /tmp/models:/models:ro             -v /tmp/audit-out:/out             model-audit:local scan /models/candidate             --base /models/base             --profile ci             --policy /app/policy.default.yaml             --json-out /out/report.json             --sarif-out /out/report.sarif
+
+      - name: Upload SARIF to GitHub Security
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: /tmp/audit-out/report.sarif

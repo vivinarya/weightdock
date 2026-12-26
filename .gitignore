@@ -1,0 +1,31 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Node / Frontend builds
+ui/node_modules/
+ui/dist/
+rust/apps/desktop/node_modules/
+rust/apps/desktop/dist/
+
+# Rust builds
+rust/target/
+rust/apps/desktop/src-tauri/target/
+
+# Local models, scan outputs, and keys
+demo_models/
+out/
+*.key
+*.pem
+*.safetensors
+*.gguf
+*.bin
+*.pt
+*.pth
+
+# OS / Editor
+.DS_Store
+Thumbs.db

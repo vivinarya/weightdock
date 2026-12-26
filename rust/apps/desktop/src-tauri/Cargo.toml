@@ -1,0 +1,31 @@
+[workspace]
+
+[package]
+name = "weightdock-desktop"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.78"
+description = "Weightdock — Tauri v2 desktop application for open-weight model security"
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", features = ["serde"] }
+walkdir = "2"
+model-audit-core = { path = "../../../crates/model-audit-core" }
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true

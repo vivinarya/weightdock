@@ -1,0 +1,13 @@
+[package]
+name = "model-audit-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Native terminal CLI for model-audit static scanning, weight forensics, policy gating, SARIF export, and Ed25519 attestations"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+colored = "2"
+model-audit-core = { path = "../model-audit-core" }
+serde_json.workspace = true
