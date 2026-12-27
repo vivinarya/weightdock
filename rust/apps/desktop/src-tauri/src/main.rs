@@ -105,6 +105,17 @@ fn models_dir() -> PathBuf {
     repo_root().join("demo_models")
 }
 
+fn ensure_within_models_dir(path: &Path) -> Result<PathBuf, String> {
+    let canon_models_dir = fs::canonicalize(models_dir())
+        .map_err(|e| format!("Failed to resolve models directory: {e}"))?;
+    let canon_target =
+        fs::canonicalize(path).map_err(|e| format!("Failed to resolve path: {e}"))?;
+    if !canon_target.starts_with(&canon_models_dir) {
+        return Err("Path is outside the allowed models directory".to_owned());
+    }
+    Ok(canon_target)
+}
+
 fn reports_dir() -> PathBuf {
     if let Ok(env_dir) = std::env::var("MODEL_AUDIT_REPORTS_DIR") {
         return PathBuf::from(env_dir);
@@ -172,10 +183,11 @@ fn list_models() -> Vec<ModelInfo> {
 
 #[tauri::command]
 fn list_model_files(model_path: String) -> Result<Vec<String>, String> {
-    let root = PathBuf::from(&model_path);
-    if !root.exists() {
+    let raw_root = PathBuf::from(&model_path);
+    if !raw_root.exists() {
         return Err(format!("Model path does not exist: {model_path}"));
     }
+    let root = ensure_within_models_dir(&raw_root)?;
     if root.is_file() {
         return Ok(vec![path_basename(&model_path)]);
     }
@@ -191,10 +203,11 @@ fn list_model_files(model_path: String) -> Result<Vec<String>, String> {
 
 #[tauri::command]
 fn read_model_file(path: String) -> Result<String, String> {
-    let target = PathBuf::from(&path);
-    if !target.is_file() {
+    let raw_target = PathBuf::from(&path);
+    if !raw_target.is_file() {
         return Err(format!("File not found: {path}"));
     }
+    let target = ensure_within_models_dir(&raw_target)?;
     let ext = target
         .extension()
         .and_then(|e| e.to_str())

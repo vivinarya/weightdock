@@ -75,6 +75,17 @@ class ScanJob:
         }
 
 
+def _ensure_within_dir(path: Path, root: Path, label: str) -> Path:
+    resolved_root = root.resolve()
+    resolved_target = path.resolve()
+    if not resolved_target.is_relative_to(resolved_root):
+        raise HTTPException(
+            status_code=400,
+            detail=f"{label} must be inside the configured models directory",
+        )
+    return resolved_target
+
+
 def _resolve_report_path(reports_dir: Path, name: str) -> Path:
     if not _SAFE_NAME_RE.match(name) or ".." in name:
         raise HTTPException(status_code=400, detail="Invalid report name")
@@ -234,10 +245,12 @@ def create_app(
         cand = Path(req.model_path)
         if not cand.exists():
             raise HTTPException(status_code=400, detail=f"Model path does not exist: {req.model_path}")
+        _ensure_within_dir(cand, models_dir, "model_path")
         if req.base_path is not None and req.base_path != "":
             base = Path(req.base_path)
             if not base.exists():
                 raise HTTPException(status_code=400, detail=f"Base path does not exist: {req.base_path}")
+            _ensure_within_dir(base, models_dir, "base_path")
         else:
             req = req.model_copy(update={"base_path": None})
 
