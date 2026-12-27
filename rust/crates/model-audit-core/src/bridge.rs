@@ -123,6 +123,12 @@ pub fn run_python_bridge(
         .arg("--json-out")
         .arg(&tmp_json);
 
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+
     let output = cmd.output().map_err(|e| {
         AuditError::Bridge(format!("failed to spawn {}: {e}", bin.display()))
     })?;

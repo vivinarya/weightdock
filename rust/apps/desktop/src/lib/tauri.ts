@@ -125,6 +125,13 @@ export interface PullCompleteEvent {
   error: string | null;
 }
 
+export interface RunCompleteEvent {
+  model_path: string;
+  ok: boolean;
+  response: string | null;
+  error: string | null;
+}
+
 export async function pullModel(repoId: string, destName?: string): Promise<string> {
   if (isTauriRuntime()) {
     return tauriInvoke<string>("pull_model", {
@@ -135,11 +142,29 @@ export async function pullModel(repoId: string, destName?: string): Promise<stri
   throw new Error("Pulling models requires the Weightdock desktop runtime.");
 }
 
+export async function runModelPrompt(req: {
+  model_path: string;
+  prompt: string;
+  max_new_tokens?: number;
+  device?: string;
+}): Promise<string> {
+  if (isTauriRuntime()) {
+    return tauriInvoke<string>("run_model_prompt", {
+      modelPath: req.model_path,
+      prompt: req.prompt,
+      maxNewTokens: req.max_new_tokens ?? null,
+      device: req.device ?? null,
+    });
+  }
+  throw new Error("Running models requires the Weightdock desktop runtime.");
+}
+
 export async function subscribeScanEvents(handlers: {
   onProgress: (ev: ProgressEvent) => void;
   onTerminalLine: (ev: TerminalLineEvent) => void;
   onComplete: (ev: ScanCompleteEvent) => void;
   onPullComplete?: (ev: PullCompleteEvent) => void;
+  onRunComplete?: (ev: RunCompleteEvent) => void;
 }): Promise<() => void> {
   if (!isTauriRuntime()) {
     return () => {};
@@ -153,10 +178,14 @@ export async function subscribeScanEvents(handlers: {
   const un4 = handlers.onPullComplete
     ? await listen<PullCompleteEvent>("pull-complete", (e) => handlers.onPullComplete!(e.payload))
     : () => {};
+  const un5 = handlers.onRunComplete
+    ? await listen<RunCompleteEvent>("run-complete", (e) => handlers.onRunComplete!(e.payload))
+    : () => {};
   return () => {
     un1();
     un2();
     un3();
     un4();
+    un5();
   };
 }

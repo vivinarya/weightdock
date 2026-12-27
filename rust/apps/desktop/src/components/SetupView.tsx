@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { AlertCircle, CheckCircle2, CloudDownload, FileCheck2, Loader2 } from "lucide-react";
+import { useEffect, useState } from "react";
+import { AlertCircle, CheckCircle2, CloudDownload, FileCheck2, Loader2, Sparkles } from "lucide-react";
 import type { ModelInfo, ReportSummary } from "../lib/types";
 import { cn, formatSizeMb, formatTimestamp } from "../lib/utils";
 import { AnimatedList } from "./ui/AnimatedList";
@@ -23,6 +23,9 @@ interface SetupViewProps {
   scanning: boolean;
   pulling: boolean;
   pullStatus: { ok: boolean; text: string } | null;
+  runningPrompt: boolean;
+  promptResponse: string | null;
+  promptError: string | null;
   scanError: string | null;
   onChangeModelPath: (path: string) => void;
   onChangeBasePath: (path: string) => void;
@@ -31,6 +34,7 @@ interface SetupViewProps {
   onChangeDevice: (v: string) => void;
   onChangeMaxNewTokens: (v: number) => void;
   onPullModel: (repoId: string) => void;
+  onRunModelPrompt: (opts: { modelPath: string; prompt: string; maxNewTokens: number }) => void;
   onStartScan: () => void;
   onOpenReport: (name: string) => void;
 }
@@ -47,6 +51,9 @@ export function SetupView({
   scanning,
   pulling,
   pullStatus,
+  runningPrompt,
+  promptResponse,
+  promptError,
   scanError,
   onChangeModelPath,
   onChangeBasePath,
@@ -55,10 +62,20 @@ export function SetupView({
   onChangeDevice,
   onChangeMaxNewTokens,
   onPullModel,
+  onRunModelPrompt,
   onStartScan,
   onOpenReport,
 }: SetupViewProps) {
   const [repoId, setRepoId] = useState("HuggingFaceTB/SmolLM2-135M-Instruct");
+  const [runModelPath, setRunModelPath] = useState(selectedModelPath);
+  const [promptText, setPromptText] = useState("Explain in two sentences what a neural network is.");
+  const [runMaxTokens, setRunMaxTokens] = useState(96);
+
+  useEffect(() => {
+    if (selectedModelPath && (!runModelPath || !models.some((m) => m.path === runModelPath))) {
+      setRunModelPath(selectedModelPath);
+    }
+  }, [selectedModelPath, runModelPath, models]);
 
   const modelLabels = models.map((m) => m.name);
   const selectedModelIdx = models.findIndex((m) => m.path === selectedModelPath);
@@ -364,6 +381,125 @@ export function SetupView({
             )}
           </section>
         </div>
+
+        {/* Run model prompt card */}
+        <section className="rounded-xl border hairline bg-pane p-6">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 text-[13px] font-medium text-ink-primary">
+                <Sparkles className="h-4 w-4 text-[#A5A6FF]" strokeWidth={1.75} />
+                <span>Run model</span>
+              </div>
+              <p className="mt-1 text-[13px] text-ink-secondary">
+                Send a prompt directly to a pulled local model using <span className="font-mono text-[12px]">transformers</span> on {device === "auto" ? "CUDA if available (fallback CPU)" : device.toUpperCase()}.
+              </p>
+            </div>
+          </div>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (runModelPath && promptText.trim() && !runningPrompt) {
+                onRunModelPrompt({
+                  modelPath: runModelPath,
+                  prompt: promptText.trim(),
+                  maxNewTokens: runMaxTokens,
+                });
+              }
+            }}
+            className="mt-4 flex flex-col gap-3"
+          >
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
+              <div className="flex flex-col gap-1.5 sm:col-span-9">
+                <label htmlFor="run-model-select" className="text-[12px] text-ink-secondary">
+                  Local model
+                </label>
+                <select
+                  id="run-model-select"
+                  value={runModelPath}
+                  onChange={(e) => setRunModelPath(e.target.value)}
+                  className="h-9 rounded-lg border hairline bg-canvas px-3 text-[12.5px] text-ink-primary focus:border-[#A5A6FF]/50 focus:outline-none"
+                >
+                  {models.length === 0 ? (
+                    <option value="">No local models available</option>
+                  ) : (
+                    models.map((m) => (
+                      <option key={m.path} value={m.path}>
+                        {m.name} ({formatSizeMb(m.size_mb)})
+                      </option>
+                    ))
+                  )}
+                </select>
+              </div>
+              <div className="flex flex-col gap-1.5 sm:col-span-3">
+                <label htmlFor="run-max-tokens" className="text-[12px] text-ink-secondary">
+                  Max new tokens
+                </label>
+                <input
+                  id="run-max-tokens"
+                  type="number"
+                  min={8}
+                  max={512}
+                  value={runMaxTokens}
+                  onChange={(e) => setRunMaxTokens(Number(e.target.value) || 96)}
+                  className="h-9 rounded-lg border hairline bg-canvas px-3 font-mono text-[12px] text-ink-primary tabular-nums focus:border-[#A5A6FF]/50 focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor="run-prompt-input" className="text-[12px] text-ink-secondary">
+                Prompt
+              </label>
+              <textarea
+                id="run-prompt-input"
+                rows={3}
+                value={promptText}
+                onChange={(e) => setPromptText(e.target.value)}
+                placeholder="Type a prompt to test the model's response..."
+                className="w-full resize-y rounded-lg border hairline bg-canvas px-3.5 py-2.5 text-[13px] text-ink-primary placeholder:text-ink-muted focus:border-[#A5A6FF]/50 focus:outline-none"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+              <span className="text-[11.5px] text-ink-muted">
+                Runs offline with <span className="font-mono">local_files_only=True</span> and <span className="font-mono">do_sample=False</span>.
+              </span>
+              <FlowButton
+                type="submit"
+                text={runningPrompt ? "Running model" : "Run model"}
+                disabled={runningPrompt || !runModelPath || !promptText.trim()}
+                className="shrink-0"
+              />
+            </div>
+          </form>
+
+          {runningPrompt && (
+            <div className="mt-4 flex items-center gap-2 text-[12px] text-ink-secondary">
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-[#A5A6FF]" />
+              <span>Loading model and generating response… (see Terminal for live progress)</span>
+            </div>
+          )}
+
+          {promptError && !runningPrompt && (
+            <div className="mt-4 flex items-start gap-2 rounded-lg border border-fail/30 bg-fail/10 px-3 py-2 text-[12px] text-fail">
+              <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span className="min-w-0 whitespace-pre-wrap break-words">{promptError}</span>
+            </div>
+          )}
+
+          {promptResponse !== null && !runningPrompt && !promptError && (
+            <div className="mt-4 rounded-lg border hairline bg-canvas p-4">
+              <div className="mb-1.5 flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-wider text-ink-muted">
+                <CheckCircle2 className="h-3.5 w-3.5 text-pass" />
+                <span>Model response</span>
+              </div>
+              <pre className="whitespace-pre-wrap break-words font-sans text-[13px] leading-relaxed text-ink-primary">
+                {promptResponse || "(empty response)"}
+              </pre>
+            </div>
+          )}
+        </section>
       </div>
     </div>
   );

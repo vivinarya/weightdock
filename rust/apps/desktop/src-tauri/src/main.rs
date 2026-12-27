@@ -2,8 +2,10 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io::Read;
+use std::io::{BufReader, Read};
 use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::thread;
 
 use chrono::Utc;
@@ -599,6 +601,80 @@ struct PullCompleteEvent {
     error: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+struct RunCompleteEvent {
+    model_path: String,
+    ok: bool,
+    response: Option<String>,
+    error: Option<String>,
+}
+
+fn apply_no_window(cmd: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = cmd;
+    }
+}
+
+/// Reads bytes from a pipe, splitting on `\r` or `\n` so `tqdm` progress bars
+/// stream cleanly as individual lines to the terminal pane.
+fn spawn_line_streamer<R: Read + Send + 'static>(
+    reader: R,
+    app: AppHandle,
+    stream_name: &'static str,
+    collected: Arc<Mutex<Vec<String>>>,
+    emit_lines: bool,
+) -> thread::JoinHandle<()> {
+    thread::spawn(move || {
+        let mut buf_reader = BufReader::new(reader);
+        let mut chunk = [0u8; 4096];
+        let mut pending = Vec::<u8>::new();
+
+        let flush_line = |line_bytes: &[u8]| {
+            let line = String::from_utf8_lossy(line_bytes).trim().to_owned();
+            if line.is_empty() {
+                return;
+            }
+            if emit_lines {
+                emit_terminal(&app, stream_name, line.clone());
+            }
+            if let Ok(mut guard) = collected.lock() {
+                if guard.len() >= 200 {
+                    guard.remove(0);
+                }
+                guard.push(line);
+            }
+        };
+
+        loop {
+            match buf_reader.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    for &b in &chunk[..n] {
+                        if b == b'\r' || b == b'\n' {
+                            if !pending.is_empty() {
+                                flush_line(&pending);
+                                pending.clear();
+                            }
+                        } else {
+                            pending.push(b);
+                        }
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        if !pending.is_empty() {
+            flush_line(&pending);
+        }
+    })
+}
+
 fn find_python_bin() -> PathBuf {
     let root = repo_root();
     for rel in [
@@ -660,46 +736,94 @@ fn pull_model(
 
         let py = find_python_bin();
         let script = "import sys; from huggingface_hub import snapshot_download; print(snapshot_download(repo_id=sys.argv[1], local_dir=sys.argv[2], ignore_patterns=['onnx/*', '*.onnx']))";
-        let output = std::process::Command::new(&py)
-            .args(["-c", script, &repo_owned, &dest_str])
-            .output();
+        let mut cmd = Command::new(&py);
+        cmd.args(["-c", script, &repo_owned, &dest_str])
+            .env("PYTHONUNBUFFERED", "1")
+            .env("HF_HUB_DISABLE_XET", "1")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        apply_no_window(&mut cmd);
 
-        match output {
-            Ok(out) if out.status.success() => {
-                emit_terminal(
-                    &app_handle,
-                    "ok",
-                    format!("Downloaded {repo_owned} to {dest_str}"),
-                );
-                let _ = app_handle.emit(
-                    "pull-complete",
-                    PullCompleteEvent {
-                        repo_id: repo_owned,
-                        path: Some(dest_str),
-                        ok: true,
-                        error: None,
-                    },
-                );
-            }
-            Ok(out) => {
-                let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
-                let stdout = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-                let err = if !stderr.is_empty() { stderr } else { stdout };
-                let short_err = if err.is_empty() {
-                    format!("Download exited with status {}", out.status)
-                } else {
-                    err
-                };
-                emit_terminal(&app_handle, "error", format!("Pull failed: {short_err}"));
-                let _ = app_handle.emit(
-                    "pull-complete",
-                    PullCompleteEvent {
-                        repo_id: repo_owned,
-                        path: None,
-                        ok: false,
-                        error: Some(short_err),
-                    },
-                );
+        match cmd.spawn() {
+            Ok(mut child) => {
+                let stdout_lines = Arc::new(Mutex::new(Vec::new()));
+                let stderr_lines = Arc::new(Mutex::new(Vec::new()));
+
+                let out_handle = child.stdout.take().map(|out| {
+                    spawn_line_streamer(out, app_handle.clone(), "stage", stdout_lines.clone(), true)
+                });
+                let err_handle = child.stderr.take().map(|err| {
+                    spawn_line_streamer(err, app_handle.clone(), "stage", stderr_lines.clone(), true)
+                });
+
+                let status = child.wait();
+                if let Some(h) = out_handle {
+                    let _ = h.join();
+                }
+                if let Some(h) = err_handle {
+                    let _ = h.join();
+                }
+
+                match status {
+                    Ok(st) if st.success() => {
+                        emit_terminal(
+                            &app_handle,
+                            "ok",
+                            format!("Downloaded {repo_owned} to {dest_str}"),
+                        );
+                        let _ = app_handle.emit(
+                            "pull-complete",
+                            PullCompleteEvent {
+                                repo_id: repo_owned,
+                                path: Some(dest_str),
+                                ok: true,
+                                error: None,
+                            },
+                        );
+                    }
+                    Ok(st) => {
+                        let err_text = stderr_lines
+                            .lock()
+                            .ok()
+                            .map(|v| v.join("\n"))
+                            .unwrap_or_default();
+                        let out_text = stdout_lines
+                            .lock()
+                            .ok()
+                            .map(|v| v.join("\n"))
+                            .unwrap_or_default();
+                        let combined = if !err_text.trim().is_empty() {
+                            err_text.trim().to_owned()
+                        } else if !out_text.trim().is_empty() {
+                            out_text.trim().to_owned()
+                        } else {
+                            format!("Download exited with status {st}")
+                        };
+                        emit_terminal(&app_handle, "error", format!("Pull failed: {combined}"));
+                        let _ = app_handle.emit(
+                            "pull-complete",
+                            PullCompleteEvent {
+                                repo_id: repo_owned,
+                                path: None,
+                                ok: false,
+                                error: Some(combined),
+                            },
+                        );
+                    }
+                    Err(e) => {
+                        let msg = format!("Failed waiting for download process: {e}");
+                        emit_terminal(&app_handle, "error", msg.clone());
+                        let _ = app_handle.emit(
+                            "pull-complete",
+                            PullCompleteEvent {
+                                repo_id: repo_owned,
+                                path: None,
+                                ok: false,
+                                error: Some(msg),
+                            },
+                        );
+                    }
+                }
             }
             Err(e) => {
                 let msg = format!("Could not run Python ({}): {e}", py.display());
@@ -720,6 +844,231 @@ fn pull_model(
     Ok(dest_dir.display().to_string())
 }
 
+const RUN_MODEL_MARKER: &str = "__WEIGHTDOCK_RESPONSE_JSON__:";
+
+#[tauri::command]
+fn run_model_prompt(
+    app: AppHandle,
+    model_path: String,
+    prompt: String,
+    max_new_tokens: Option<u32>,
+    device: Option<String>,
+) -> Result<String, String> {
+    let raw_model = PathBuf::from(&model_path);
+    if !raw_model.exists() {
+        return Err(format!("Model path does not exist: {model_path}"));
+    }
+    let canon_model = ensure_within_models_dir(&raw_model)?;
+    let trimmed_prompt = prompt.trim().to_owned();
+    if trimmed_prompt.is_empty() {
+        return Err("Enter a prompt before running the model".to_owned());
+    }
+
+    let model_str = canon_model.display().to_string();
+    let model_name = path_basename(&model_str);
+    let max_tokens = max_new_tokens.unwrap_or(128).clamp(1, 1024);
+    let dev = device
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "auto".to_owned());
+    let app_handle = app.clone();
+    let model_path_ev = model_path.clone();
+
+    thread::spawn(move || {
+        emit_terminal(
+            &app_handle,
+            "cmd",
+            format!("run-model \"{model_name}\" --device {dev} --max-new-tokens {max_tokens}"),
+        );
+        emit_terminal(
+            &app_handle,
+            "stage",
+            format!("Loading {model_name} with transformers..."),
+        );
+
+        let py = find_python_bin();
+        let script = r#"
+import json, sys, warnings
+warnings.filterwarnings("ignore")
+import torch
+from transformers import AutoModelForCausalLM, AutoTokenizer
+
+model_path = sys.argv[1]
+prompt = sys.argv[2]
+max_new_tokens = int(sys.argv[3])
+req_device = sys.argv[4].lower()
+
+if req_device == "cuda" and torch.cuda.is_available():
+    device = "cuda"
+elif req_device == "auto" and torch.cuda.is_available():
+    device = "cuda"
+else:
+    device = "cpu"
+
+print(f"Using device: {device}", file=sys.stderr, flush=True)
+tokenizer = AutoTokenizer.from_pretrained(model_path, local_files_only=True)
+if tokenizer.pad_token_id is None and tokenizer.eos_token_id is not None:
+    tokenizer.pad_token = tokenizer.eos_token
+
+dtype = torch.float16 if device == "cuda" else torch.float32
+model = AutoModelForCausalLM.from_pretrained(
+    model_path,
+    local_files_only=True,
+    torch_dtype=dtype,
+).to(device)
+model.eval()
+
+if getattr(tokenizer, "chat_template", None):
+    try:
+        text = tokenizer.apply_chat_template(
+            [{"role": "user", "content": prompt}],
+            tokenize=False,
+            add_generation_prompt=True,
+        )
+    except Exception:
+        text = prompt
+else:
+    text = prompt
+
+inputs = tokenizer(text, return_tensors="pt").to(device)
+input_len = inputs["input_ids"].shape[1]
+print(f"Generating up to {max_new_tokens} tokens...", file=sys.stderr, flush=True)
+with torch.no_grad():
+    out = model.generate(
+        **inputs,
+        max_new_tokens=max_new_tokens,
+        do_sample=False,
+        pad_token_id=tokenizer.pad_token_id,
+    )
+gen_ids = out[0][input_len:]
+reply = tokenizer.decode(gen_ids, skip_special_tokens=True).strip()
+print("__WEIGHTDOCK_RESPONSE_JSON__:" + json.dumps({"response": reply}), flush=True)
+"#;
+
+        let mut cmd = Command::new(&py);
+        cmd.args([
+            "-c",
+            script,
+            &model_str,
+            &trimmed_prompt,
+            &max_tokens.to_string(),
+            &dev,
+        ])
+        .env("PYTHONUNBUFFERED", "1")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+        apply_no_window(&mut cmd);
+
+        match cmd.spawn() {
+            Ok(mut child) => {
+                let stdout_lines = Arc::new(Mutex::new(Vec::new()));
+                let stderr_lines = Arc::new(Mutex::new(Vec::new()));
+
+                let out_handle = child.stdout.take().map(|out| {
+                    spawn_line_streamer(out, app_handle.clone(), "info", stdout_lines.clone(), false)
+                });
+                let err_handle = child.stderr.take().map(|err| {
+                    spawn_line_streamer(err, app_handle.clone(), "stage", stderr_lines.clone(), true)
+                });
+
+                let status = child.wait();
+                if let Some(h) = out_handle {
+                    let _ = h.join();
+                }
+                if let Some(h) = err_handle {
+                    let _ = h.join();
+                }
+
+                match status {
+                    Ok(st) if st.success() => {
+                        let out_all = stdout_lines
+                            .lock()
+                            .ok()
+                            .map(|v| v.clone())
+                            .unwrap_or_default();
+                        let reply = out_all
+                            .iter()
+                            .rev()
+                            .find_map(|line| line.strip_prefix(RUN_MODEL_MARKER))
+                            .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+                            .and_then(|val| val.get("response").and_then(|v| v.as_str()).map(str::to_owned))
+                            .unwrap_or_else(|| out_all.join("\n"));
+
+                        emit_terminal(
+                            &app_handle,
+                            "ok",
+                            format!("Generated response from {model_name}"),
+                        );
+                        let _ = app_handle.emit(
+                            "run-complete",
+                            RunCompleteEvent {
+                                model_path: model_path_ev,
+                                ok: true,
+                                response: Some(reply),
+                                error: None,
+                            },
+                        );
+                    }
+                    Ok(st) => {
+                        let err_text = stderr_lines
+                            .lock()
+                            .ok()
+                            .map(|v| v.join("\n"))
+                            .unwrap_or_default();
+                        let short_err = if err_text.trim().is_empty() {
+                            format!("Inference exited with status {st}")
+                        } else {
+                            err_text.trim().to_owned()
+                        };
+                        emit_terminal(
+                            &app_handle,
+                            "error",
+                            format!("Run model failed: {short_err}"),
+                        );
+                        let _ = app_handle.emit(
+                            "run-complete",
+                            RunCompleteEvent {
+                                model_path: model_path_ev,
+                                ok: false,
+                                response: None,
+                                error: Some(short_err),
+                            },
+                        );
+                    }
+                    Err(e) => {
+                        let msg = format!("Failed waiting for inference process: {e}");
+                        emit_terminal(&app_handle, "error", msg.clone());
+                        let _ = app_handle.emit(
+                            "run-complete",
+                            RunCompleteEvent {
+                                model_path: model_path_ev,
+                                ok: false,
+                                response: None,
+                                error: Some(msg),
+                            },
+                        );
+                    }
+                }
+            }
+            Err(e) => {
+                let msg = format!("Could not run Python ({}): {e}", py.display());
+                emit_terminal(&app_handle, "error", msg.clone());
+                let _ = app_handle.emit(
+                    "run-complete",
+                    RunCompleteEvent {
+                        model_path: model_path_ev,
+                        ok: false,
+                        response: None,
+                        error: Some(msg),
+                    },
+                );
+            }
+        }
+    });
+
+    Ok("started".to_owned())
+}
+
 fn main() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
@@ -731,7 +1080,8 @@ fn main() {
             get_report,
             explain_report,
             start_scan,
-            pull_model
+            pull_model,
+            run_model_prompt
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

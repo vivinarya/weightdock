@@ -16,6 +16,7 @@ import {
   listReports,
   pullModel,
   readModelFile,
+  runModelPrompt,
   startScan,
   subscribeScanEvents,
 } from "./lib/tauri";
@@ -79,6 +80,9 @@ export function App() {
   const [scanError, setScanError] = useState<string | null>(null);
   const [pulling, setPulling] = useState(false);
   const [pullStatus, setPullStatus] = useState<{ ok: boolean; text: string } | null>(null);
+  const [runningPrompt, setRunningPrompt] = useState(false);
+  const [promptResponse, setPromptResponse] = useState<string | null>(null);
+  const [promptError, setPromptError] = useState<string | null>(null);
   const [terminalOpen, setTerminalOpen] = useState(false);
 
   const [sessions, setSessions] = useState<TerminalSession[]>(() => [makeInitialSession(1)]);
@@ -176,6 +180,15 @@ export function App() {
           setPullStatus({ ok: false, text: ev.error ?? "Download failed" });
         }
       },
+      onRunComplete: (ev) => {
+        setRunningPrompt(false);
+        if (ev.ok) {
+          setPromptError(null);
+          setPromptResponse(ev.response ?? "");
+        } else {
+          setPromptError(ev.error ?? "Model run failed");
+        }
+      },
     }).then((fn) => {
       cleanup = fn;
     });
@@ -245,6 +258,30 @@ export function App() {
       }
     },
     [appendTerminal],
+  );
+
+  const handleRunModelPrompt = useCallback(
+    async (opts: { modelPath: string; prompt: string; maxNewTokens: number }) => {
+      if (!opts.modelPath || !opts.prompt.trim() || runningPrompt) return;
+      setRunningPrompt(true);
+      setPromptError(null);
+      setPromptResponse(null);
+      setTerminalOpen(true);
+      try {
+        await runModelPrompt({
+          model_path: opts.modelPath,
+          prompt: opts.prompt,
+          max_new_tokens: opts.maxNewTokens,
+          device,
+        });
+      } catch (err) {
+        setRunningPrompt(false);
+        const msg = err instanceof Error ? err.message : String(err);
+        setPromptError(msg);
+        appendTerminal({ ts: formatTimeShort(), stream: "error", text: msg });
+      }
+    },
+    [device, runningPrompt, appendTerminal],
   );
 
   const handleStartScan = useCallback(async () => {
@@ -426,6 +463,10 @@ export function App() {
             onChangeDevice={setDevice}
             onChangeMaxNewTokens={setMaxNewTokens}
             onPullModel={(repo) => void handlePullModel(repo)}
+            runningPrompt={runningPrompt}
+            promptResponse={promptResponse}
+            promptError={promptError}
+            onRunModelPrompt={(opts) => void handleRunModelPrompt(opts)}
             onStartScan={() => void handleStartScan()}
             onOpenReport={(name) => void loadReportByName(name)}
           />
