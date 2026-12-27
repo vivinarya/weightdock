@@ -118,6 +118,74 @@ export async function startScan(req: ScanRequest): Promise<{ accepted: boolean; 
   );
 }
 
+export interface UserSettings {
+  models_dir: string;
+  reports_dir: string;
+  policy_path: string | null;
+  python_path: string | null;
+  setup_completed: boolean;
+}
+
+export interface EnvironmentStatus {
+  rust_engine_ok: boolean;
+  python_path: string | null;
+  python_ok: boolean;
+  python_version: string | null;
+  hf_hub_ok: boolean;
+  hf_hub_version: string | null;
+  torch_ok: boolean;
+  torch_version: string | null;
+  transformers_ok: boolean;
+  transformers_version: string | null;
+  cuda_available: boolean;
+}
+
+export async function getSettings(): Promise<UserSettings> {
+  if (isTauriRuntime()) {
+    return tauriInvoke<UserSettings>("get_settings");
+  }
+  return {
+    models_dir: "~/.weightdock/models",
+    reports_dir: "~/.weightdock/reports",
+    policy_path: null,
+    python_path: null,
+    setup_completed: true,
+  };
+}
+
+export async function saveSettings(settings: UserSettings): Promise<UserSettings> {
+  if (isTauriRuntime()) {
+    return tauriInvoke<UserSettings>("save_settings", { settings });
+  }
+  return settings;
+}
+
+export async function checkEnvironment(): Promise<EnvironmentStatus> {
+  if (isTauriRuntime()) {
+    return tauriInvoke<EnvironmentStatus>("check_environment");
+  }
+  return {
+    rust_engine_ok: false,
+    python_path: null,
+    python_ok: false,
+    python_version: null,
+    hf_hub_ok: false,
+    hf_hub_version: null,
+    torch_ok: false,
+    torch_version: null,
+    transformers_ok: false,
+    transformers_version: null,
+    cuda_available: false,
+  };
+}
+
+export async function getReportSarif(name: string): Promise<string> {
+  if (isTauriRuntime()) {
+    return tauriInvoke<string>("get_report_sarif", { name });
+  }
+  throw new Error("SARIF export requires the Weightdock desktop runtime.");
+}
+
 export interface PullCompleteEvent {
   repo_id: string;
   path: string | null;

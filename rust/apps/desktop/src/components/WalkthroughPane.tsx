@@ -89,7 +89,7 @@ export function WalkthroughPane({
   const verdict = report?.verdict ?? null;
 
   const cliCommand = buildCliCommand({
-    modelPath: selectedModelPath || report?.model_path || "demo_models/SmolLM2-135M-Instruct",
+    modelPath: selectedModelPath || report?.model_path || "model-path",
     basePath: selectedBasePath || report?.base_path || null,
     runStage3,
     runStage4,
@@ -209,7 +209,7 @@ export function WalkthroughPane({
                   type="text"
                   value={selectedModelPath}
                   onChange={(e) => onChangeModelPath(e.target.value)}
-                  placeholder="demo_models/SmolLM2-135M-Instruct"
+                  placeholder="Path to local model directory"
                   className="h-8 w-full rounded-md border hairline bg-[#0D1017] px-2.5 font-mono text-[11px] text-ink-primary placeholder:text-ink-muted"
                 />
               )}

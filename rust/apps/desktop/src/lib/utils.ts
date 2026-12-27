@@ -70,7 +70,7 @@ export function buildCliCommand(opts: {
   maxNewTokens: number;
 }): string {
   const parts = ["model-audit-cli scan"];
-  parts.push(`--model "${opts.modelPath || "demo_models/model"}"`);
+  parts.push(`--model "${opts.modelPath || "model-path"}"`);
   if (opts.basePath) {
     parts.push(`--base "${opts.basePath}"`);
   }

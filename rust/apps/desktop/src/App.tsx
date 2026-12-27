@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { RefreshCw, Terminal as TerminalIcon } from "lucide-react";
+import { RefreshCw, Settings, Terminal as TerminalIcon } from "lucide-react";
 import { AirInfoPanel } from "./components/AirInfoPanel";
 import { ExplorerPane } from "./components/ExplorerPane";
 import { InspectorPane } from "./components/InspectorPane";
+import { SettingsModal } from "./components/SettingsModal";
 import { SetupView } from "./components/SetupView";
 import { TerminalPane, type TerminalSession } from "./components/TerminalPane";
 import { WeightdockMark } from "./components/WeightdockMark";
@@ -11,14 +12,18 @@ import {
   explainReport,
   getPolicy,
   getReport,
+  getReportSarif,
+  getSettings,
   listModelFiles,
   listModels,
   listReports,
   pullModel,
   readModelFile,
   runModelPrompt,
+  saveSettings,
   startScan,
   subscribeScanEvents,
+  type UserSettings,
 } from "./lib/tauri";
 import type {
   AuditReport,
@@ -85,6 +90,10 @@ export function App() {
   const [promptError, setPromptError] = useState<string | null>(null);
   const [terminalOpen, setTerminalOpen] = useState(false);
 
+  const [settings, setSettings] = useState<UserSettings | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [isFirstRun, setIsFirstRun] = useState(false);
+
   const [sessions, setSessions] = useState<TerminalSession[]>(() => [makeInitialSession(1)]);
   const [activeSessionId, setActiveSessionId] = useState(1);
   const nextSessionIdRef = useRef(2);
@@ -147,6 +156,15 @@ export function App() {
   }, [appendTerminal]);
 
   useEffect(() => {
+    void getSettings()
+      .then((s) => {
+        setSettings(s);
+        if (!s.setup_completed) {
+          setIsFirstRun(true);
+          setSettingsOpen(true);
+        }
+      })
+      .catch(() => {});
     void refreshWorkspace();
   }, [refreshWorkspace]);
 
@@ -315,6 +333,78 @@ export function App() {
     appendTerminal,
   ]);
 
+  const handleSaveSettings = useCallback(
+    async (next: UserSettings) => {
+      const saved = await saveSettings(next);
+      setSettings(saved);
+      setIsFirstRun(false);
+      setSettingsOpen(false);
+      appendTerminal({
+        ts: formatTimeShort(),
+        stream: "ok",
+        text: `Saved settings (models: ${saved.models_dir}, reports: ${saved.reports_dir})`,
+      });
+      await refreshWorkspace();
+    },
+    [appendTerminal, refreshWorkspace],
+  );
+
+  const triggerDownload = useCallback((filename: string, content: string, mime: string) => {
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }, []);
+
+  const handleDownloadJson = useCallback(() => {
+    if (!report) return;
+    const baseName = activeReportName
+      ? activeReportName.replace(/\.json$/i, "")
+      : `${basename(report.model_path)}_report`;
+    const filename = `${baseName}.json`;
+    triggerDownload(filename, JSON.stringify(report, null, 2), "application/json");
+    appendTerminal({
+      ts: formatTimeShort(),
+      stream: "ok",
+      text: `Downloaded JSON report: ${filename}`,
+    });
+  }, [report, activeReportName, triggerDownload, appendTerminal]);
+
+  const handleDownloadSarif = useCallback(async () => {
+    if (!report) return;
+    try {
+      const reportKey = activeReportName;
+      if (!reportKey) {
+        appendTerminal({
+          ts: formatTimeShort(),
+          stream: "warn",
+          text: "Save or select a report from the list to export SARIF.",
+        });
+        return;
+      }
+      const sarif = await getReportSarif(reportKey);
+      const filename = `${reportKey.replace(/\.(json|sarif)$/i, "")}.sarif`;
+      triggerDownload(filename, sarif, "application/sarif+json");
+      appendTerminal({
+        ts: formatTimeShort(),
+        stream: "ok",
+        text: `Downloaded SARIF report: ${filename}`,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      appendTerminal({
+        ts: formatTimeShort(),
+        stream: "error",
+        text: `SARIF export failed: ${msg}`,
+      });
+    }
+  }, [report, activeReportName, triggerDownload, appendTerminal]);
+
   const handleNewSession = useCallback(() => {
     const id = nextSessionIdRef.current++;
     setSessions((prev) => [...prev, makeInitialSession(id)]);
@@ -415,6 +505,23 @@ export function App() {
         <div className="flex items-center gap-1.5">
           <button
             type="button"
+            onClick={() => {
+              setIsFirstRun(false);
+              setSettingsOpen(true);
+            }}
+            className={cn(
+              "press-scale inline-flex h-7 items-center gap-1.5 rounded-md border hairline px-2 text-[11.5px] transition-colors cursor-pointer",
+              settingsOpen
+                ? "bg-card text-ink-primary"
+                : "bg-transparent text-ink-secondary hover:bg-card hover:text-ink-primary",
+            )}
+            title="Workspace settings"
+          >
+            <Settings className="h-3.5 w-3.5" strokeWidth={1.5} />
+            <span className="hidden sm:inline">Settings</span>
+          </button>
+          <button
+            type="button"
             onClick={() => setTerminalOpen((v) => !v)}
             className={cn(
               "press-scale inline-flex h-7 items-center gap-1.5 rounded-md border hairline px-2 text-[11.5px] transition-colors cursor-pointer",
@@ -491,6 +598,8 @@ export function App() {
               report={report}
               explained={explained}
               policy={policy}
+              onDownloadJson={handleDownloadJson}
+              onDownloadSarif={() => void handleDownloadSarif()}
               fileViewer={fileViewer}
             />
 
@@ -515,6 +624,16 @@ export function App() {
           />
         )}
       </div>
+
+      {settings && (
+        <SettingsModal
+          open={settingsOpen}
+          isFirstRun={isFirstRun}
+          initialSettings={settings}
+          onSave={handleSaveSettings}
+          onClose={() => setSettingsOpen(false)}
+        />
+      )}
     </div>
   );
 }

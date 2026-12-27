@@ -7,6 +7,7 @@ import {
   ChevronRight,
   CircleSlash,
   Copy,
+  Download,
   FileCode2,
   Search,
   ShieldCheck,
@@ -30,6 +31,8 @@ interface InspectorPaneProps {
   report: AuditReport | null;
   explained: ExplainedReport | null;
   policy: PolicyConfig;
+  onDownloadJson?: () => void;
+  onDownloadSarif?: () => void;
   fileViewer: {
     title: string;
     path: string;
@@ -126,6 +129,8 @@ export function InspectorPane({
   report,
   explained,
   policy,
+  onDownloadJson,
+  onDownloadSarif,
   fileViewer,
 }: InspectorPaneProps) {
   const [stageFilter, setStageFilter] = useState<number | "all">("all");
@@ -274,7 +279,7 @@ export function InspectorPane({
                     </p>
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <FlowButton
                       shape="rect"
                       size="sm"
@@ -287,6 +292,26 @@ export function InspectorPane({
                       text={`View findings (${report.findings.length})`}
                       onClick={() => onTabChange("findings")}
                     />
+                    {onDownloadJson && (
+                      <button
+                        type="button"
+                        onClick={onDownloadJson}
+                        className="press-scale inline-flex h-8 items-center gap-1.5 rounded-md border hairline bg-card px-2.5 text-[11.5px] font-medium text-ink-secondary hover:text-ink-primary cursor-pointer"
+                      >
+                        <Download className="h-3.5 w-3.5" strokeWidth={1.5} />
+                        <span>Download JSON</span>
+                      </button>
+                    )}
+                    {onDownloadSarif && (
+                      <button
+                        type="button"
+                        onClick={onDownloadSarif}
+                        className="press-scale inline-flex h-8 items-center gap-1.5 rounded-md border hairline bg-card px-2.5 text-[11.5px] font-medium text-ink-secondary hover:text-ink-primary cursor-pointer"
+                      >
+                        <Download className="h-3.5 w-3.5" strokeWidth={1.5} />
+                        <span>Download SARIF</span>
+                      </button>
+                    )}
                   </div>
                 </div>
 

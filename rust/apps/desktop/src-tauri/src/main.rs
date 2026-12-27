@@ -12,8 +12,8 @@ use chrono::Utc;
 use model_audit_core::{
     build_stage_digest, explain_finding, explain_violation, inspect_gguf_header,
     is_ignored_repo_path, list_models as core_list_models, load_policy, run_audit, sha256_file,
-    write_sarif, AuditOptions, AuditReport, ExplainedFinding, ExplainedViolation, ModelInfo,
-    PolicyConfig, ProgressEvent, SafetensorsReader, StageDigestItem,
+    to_sarif, write_sarif, AuditOptions, AuditReport, ExplainedFinding, ExplainedViolation,
+    ModelInfo, PolicyConfig, ProgressEvent, SafetensorsReader, StageDigestItem,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -64,6 +64,30 @@ struct ScanStarted {
     model_name: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct UserSettings {
+    models_dir: String,
+    reports_dir: String,
+    policy_path: Option<String>,
+    python_path: Option<String>,
+    setup_completed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct EnvironmentStatus {
+    rust_engine_ok: bool,
+    python_path: Option<String>,
+    python_ok: bool,
+    python_version: Option<String>,
+    hf_hub_ok: bool,
+    hf_hub_version: Option<String>,
+    torch_ok: bool,
+    torch_version: Option<String>,
+    transformers_ok: bool,
+    transformers_version: Option<String>,
+    cuda_available: bool,
+}
+
 fn find_repo_root_from(start: &Path) -> Option<PathBuf> {
     let mut cur = Some(start);
     while let Some(dir) = cur {
@@ -75,36 +99,111 @@ fn find_repo_root_from(start: &Path) -> Option<PathBuf> {
     None
 }
 
-fn repo_root() -> PathBuf {
+fn maybe_repo_root() -> Option<PathBuf> {
     if let Ok(env_root) = std::env::var("MODEL_AUDIT_ROOT") {
         let p = PathBuf::from(env_root);
         if p.is_dir() {
-            return p;
+            return Some(p);
         }
     }
     if let Ok(cwd) = std::env::current_dir() {
         if let Some(found) = find_repo_root_from(&cwd) {
-            return found;
+            return Some(found);
         }
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(parent) = exe.parent() {
             if let Some(found) = find_repo_root_from(parent) {
-                return found;
+                return Some(found);
             }
+        }
+    }
+    None
+}
+
+fn user_home_dir() -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Ok(profile) = std::env::var("USERPROFILE") {
+            let trimmed = profile.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed);
+            }
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        let trimmed = home.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        let trimmed = profile.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
         }
     }
     std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
 }
 
+fn weightdock_home() -> PathBuf {
+    user_home_dir().join(".weightdock")
+}
+
+fn settings_file_path() -> PathBuf {
+    weightdock_home().join("settings.json")
+}
+
+fn default_settings() -> UserSettings {
+    let repo = maybe_repo_root();
+    let models = repo
+        .as_ref()
+        .map(|r| r.join("demo_models"))
+        .filter(|p| p.is_dir())
+        .unwrap_or_else(|| weightdock_home().join("models"));
+    let reports = repo
+        .as_ref()
+        .map(|r| r.join("out").join("reports"))
+        .unwrap_or_else(|| weightdock_home().join("reports"));
+    let policy = repo
+        .as_ref()
+        .map(|r| r.join("policy.default.yaml"))
+        .filter(|p| p.is_file())
+        .map(|p| p.display().to_string());
+
+    UserSettings {
+        models_dir: models.display().to_string(),
+        reports_dir: reports.display().to_string(),
+        policy_path: policy,
+        python_path: None,
+        setup_completed: false,
+    }
+}
+
+fn load_settings() -> UserSettings {
+    let path = settings_file_path();
+    if let Ok(raw) = fs::read_to_string(&path) {
+        if let Ok(parsed) = serde_json::from_str::<UserSettings>(&raw) {
+            return parsed;
+        }
+    }
+    default_settings()
+}
+
 fn models_dir() -> PathBuf {
     if let Ok(env_dir) = std::env::var("MODEL_AUDIT_MODELS_DIR") {
         let p = PathBuf::from(env_dir);
-        if p.is_dir() {
-            return p;
-        }
+        let _ = fs::create_dir_all(&p);
+        return p;
     }
-    repo_root().join("demo_models")
+    let settings = load_settings();
+    let p = if settings.models_dir.trim().is_empty() {
+        weightdock_home().join("models")
+    } else {
+        PathBuf::from(settings.models_dir.trim())
+    };
+    let _ = fs::create_dir_all(&p);
+    p
 }
 
 fn ensure_within_models_dir(path: &Path) -> Result<PathBuf, String> {
@@ -120,14 +219,32 @@ fn ensure_within_models_dir(path: &Path) -> Result<PathBuf, String> {
 
 fn reports_dir() -> PathBuf {
     if let Ok(env_dir) = std::env::var("MODEL_AUDIT_REPORTS_DIR") {
-        return PathBuf::from(env_dir);
+        let p = PathBuf::from(env_dir);
+        let _ = fs::create_dir_all(&p);
+        return p;
     }
-    repo_root().join("out").join("reports")
+    let settings = load_settings();
+    let p = if settings.reports_dir.trim().is_empty() {
+        weightdock_home().join("reports")
+    } else {
+        PathBuf::from(settings.reports_dir.trim())
+    };
+    let _ = fs::create_dir_all(&p);
+    p
 }
 
 fn policy_path() -> Option<PathBuf> {
-    let candidate = repo_root().join("policy.default.yaml");
-    candidate.is_file().then_some(candidate)
+    let settings = load_settings();
+    if let Some(ref p) = settings.policy_path {
+        let trimmed = p.trim();
+        if !trimmed.is_empty() {
+            let candidate = PathBuf::from(trimmed);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
 }
 
 fn relative_posix(path: &Path, root: &Path) -> String {
@@ -452,10 +569,14 @@ fn start_scan(
             cmd_parts.push(format!("--max-new-tokens {max_tokens}"));
         }
         emit_terminal(&app_handle, "cmd", cmd_parts.join(" "));
+        let policy_label = pol_path
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "built-in default policy".to_owned());
         emit_terminal(
             &app_handle,
             "info",
-            format!("Target: {model_name_bg} | Policy: policy.default.yaml"),
+            format!("Target: {model_name_bg} | Policy: {policy_label}"),
         );
 
         let opts = AuditOptions {
@@ -676,17 +797,227 @@ fn spawn_line_streamer<R: Read + Send + 'static>(
 }
 
 fn find_python_bin() -> PathBuf {
-    let root = repo_root();
-    for rel in [
-        r".venv\Scripts\python.exe",
-        ".venv/bin/python",
-    ] {
-        let p = root.join(rel);
-        if p.is_file() {
-            return p;
+    let settings = load_settings();
+    if let Some(ref custom) = settings.python_path {
+        let trimmed = custom.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
         }
     }
-    PathBuf::from("python")
+    if let Some(root) = maybe_repo_root() {
+        for rel in [r".venv\Scripts\python.exe", ".venv/bin/python"] {
+            let p = root.join(rel);
+            if p.is_file() {
+                return p;
+            }
+        }
+    }
+    if let Some(path_var) = std::env::var_os("PATH") {
+        let names: &[&str] = if cfg!(windows) {
+            &["python.exe", "python3.exe", "python"]
+        } else {
+            &["python3", "python"]
+        };
+        for dir in std::env::split_paths(&path_var) {
+            for name in names {
+                let candidate = dir.join(name);
+                if candidate.is_file() {
+                    return candidate;
+                }
+            }
+        }
+    }
+    PathBuf::from(if cfg!(windows) { "python" } else { "python3" })
+}
+
+#[tauri::command]
+fn get_settings() -> UserSettings {
+    load_settings()
+}
+
+#[tauri::command]
+fn save_settings(settings: UserSettings) -> Result<UserSettings, String> {
+    let models_trimmed = settings.models_dir.trim();
+    let reports_trimmed = settings.reports_dir.trim();
+    let models = if models_trimmed.is_empty() {
+        weightdock_home().join("models")
+    } else {
+        PathBuf::from(models_trimmed)
+    };
+    let reports = if reports_trimmed.is_empty() {
+        weightdock_home().join("reports")
+    } else {
+        PathBuf::from(reports_trimmed)
+    };
+    fs::create_dir_all(&models)
+        .map_err(|e| format!("Could not create models directory ({}): {e}", models.display()))?;
+    fs::create_dir_all(&reports)
+        .map_err(|e| format!("Could not create reports directory ({}): {e}", reports.display()))?;
+
+    let policy_clean = settings
+        .policy_path
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    if let Some(ref p) = policy_clean {
+        if !Path::new(p).is_file() {
+            return Err(format!("Policy file not found: {p}"));
+        }
+    }
+    let python_clean = settings
+        .python_path
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+
+    let saved = UserSettings {
+        models_dir: models.display().to_string(),
+        reports_dir: reports.display().to_string(),
+        policy_path: policy_clean,
+        python_path: python_clean,
+        setup_completed: settings.setup_completed,
+    };
+
+    let cfg_dir = weightdock_home();
+    fs::create_dir_all(&cfg_dir)
+        .map_err(|e| format!("Could not create settings directory: {e}"))?;
+    let json_text = serde_json::to_string_pretty(&saved)
+        .map_err(|e| format!("Failed to serialize settings: {e}"))?;
+    fs::write(settings_file_path(), json_text)
+        .map_err(|e| format!("Failed to write settings file: {e}"))?;
+    Ok(saved)
+}
+
+#[tauri::command]
+fn check_environment() -> EnvironmentStatus {
+    let py = find_python_bin();
+    let py_display = py.display().to_string();
+    let probe = r#"
+import json, platform
+out = {
+    "python_version": platform.python_version(),
+    "hf_hub_ok": False, "hf_hub_version": None,
+    "torch_ok": False, "torch_version": None,
+    "transformers_ok": False, "transformers_version": None,
+    "cuda_available": False,
+}
+try:
+    import huggingface_hub
+    out["hf_hub_ok"] = True
+    out["hf_hub_version"] = getattr(huggingface_hub, "__version__", None)
+except Exception:
+    pass
+try:
+    import torch
+    out["torch_ok"] = True
+    out["torch_version"] = getattr(torch, "__version__", None)
+    out["cuda_available"] = bool(torch.cuda.is_available())
+except Exception:
+    pass
+try:
+    import transformers
+    out["transformers_ok"] = True
+    out["transformers_version"] = getattr(transformers, "__version__", None)
+except Exception:
+    pass
+print(json.dumps(out))
+"#;
+    let mut cmd = Command::new(&py);
+    cmd.args(["-c", probe]);
+    apply_no_window(&mut cmd);
+
+    match cmd.output() {
+        Ok(out) if out.status.success() => {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            if let Ok(val) = serde_json::from_str::<Value>(stdout.trim()) {
+                return EnvironmentStatus {
+                    rust_engine_ok: true,
+                    python_path: Some(py_display),
+                    python_ok: true,
+                    python_version: val
+                        .get("python_version")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_owned),
+                    hf_hub_ok: val.get("hf_hub_ok").and_then(|v| v.as_bool()).unwrap_or(false),
+                    hf_hub_version: val
+                        .get("hf_hub_version")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_owned),
+                    torch_ok: val.get("torch_ok").and_then(|v| v.as_bool()).unwrap_or(false),
+                    torch_version: val
+                        .get("torch_version")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_owned),
+                    transformers_ok: val
+                        .get("transformers_ok")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false),
+                    transformers_version: val
+                        .get("transformers_version")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_owned),
+                    cuda_available: val
+                        .get("cuda_available")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false),
+                };
+            }
+            EnvironmentStatus {
+                rust_engine_ok: true,
+                python_path: Some(py_display),
+                python_ok: false,
+                python_version: None,
+                hf_hub_ok: false,
+                hf_hub_version: None,
+                torch_ok: false,
+                torch_version: None,
+                transformers_ok: false,
+                transformers_version: None,
+                cuda_available: false,
+            }
+        }
+        _ => EnvironmentStatus {
+            rust_engine_ok: true,
+            python_path: Some(py_display),
+            python_ok: false,
+            python_version: None,
+            hf_hub_ok: false,
+            hf_hub_version: None,
+            torch_ok: false,
+            torch_version: None,
+            transformers_ok: false,
+            transformers_version: None,
+            cuda_available: false,
+        },
+    }
+}
+
+#[tauri::command]
+fn get_report_sarif(name: String) -> Result<String, String> {
+    if name.contains('/') || name.contains('\\') || name.contains("..") {
+        return Err("Invalid report filename".to_owned());
+    }
+    let dir = reports_dir();
+    let sarif_name = if let Some(stem) = name.strip_suffix(".json") {
+        format!("{stem}.sarif")
+    } else if name.ends_with(".sarif") {
+        name.clone()
+    } else {
+        format!("{name}.sarif")
+    };
+    let sarif_path = dir.join(&sarif_name);
+    if sarif_path.is_file() {
+        return fs::read_to_string(&sarif_path)
+            .map_err(|e| format!("Failed to read SARIF report: {e}"));
+    }
+
+    let json_path = dir.join(&name);
+    if !json_path.is_file() {
+        return Err(format!("Report not found: {name}"));
+    }
+    let raw = fs::read_to_string(&json_path).map_err(|e| format!("Failed to read report: {e}"))?;
+    let report: AuditReport =
+        serde_json::from_str(&raw).map_err(|e| format!("Invalid report JSON: {e}"))?;
+    let sarif = to_sarif(&report);
+    serde_json::to_string_pretty(&sarif).map_err(|e| format!("Failed to serialize SARIF: {e}"))
 }
 
 #[tauri::command]
@@ -1078,10 +1409,14 @@ fn main() {
             get_policy,
             list_reports,
             get_report,
+            get_report_sarif,
             explain_report,
             start_scan,
             pull_model,
-            run_model_prompt
+            run_model_prompt,
+            get_settings,
+            save_settings,
+            check_environment
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
