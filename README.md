@@ -15,6 +15,14 @@
   <img src="https://img.shields.io/badge/output-SARIF%202.1.0-1f2937?style=flat-square" alt="SARIF 2.1.0" />
 </p>
 
+<p align="center">
+  <a href="https://github.com/vivinarya/weightdock/releases"><strong>Download Prebuilt Binaries (Windows · macOS · Linux) &rarr;</strong></a>
+</p>
+
+<p align="center">
+  <img src="assets/weightdock-desktop-fail.jpg" alt="Weightdock Desktop — Policy Gate Fail Inspection" width="900" />
+</p>
+
 ---
 
 <!-- readme-gen:start:overview -->

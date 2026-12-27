@@ -1,0 +1,8 @@
+# GitHub Linguist overrides — keep Rust as the primary repository language
+package-lock.json linguist-generated=true
+Cargo.lock linguist-generated=true
+*.lock linguist-generated=true
+assets/** linguist-vendored=true
+deploy/** linguist-documentation=true
+*.md linguist-documentation=true
+*.sarif linguist-generated=true
